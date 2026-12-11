@@ -34,7 +34,11 @@ await page.setInputFiles("#file", video);
 await page.selectOption("#limit", limit);
 await page.selectOption("#res", resOpt);
 await page.click("#run");
+const prog = setInterval(async () => {
+  try { const t = await page.evaluate(() => document.getElementById("log").textContent.split("\n")[0]); console.log(new Date().toLocaleTimeString(), t); } catch {}
+}, 20000);
 await page.waitForFunction(() => window.__bench?.done === true, null, { timeout: 600000 });
+clearInterval(prog);
 const { result, error } = await page.evaluate(() => window.__bench);
 if (error) { console.log("ERROR:", error); }
 else {

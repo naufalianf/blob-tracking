@@ -111,10 +111,14 @@ async function run() {
     const floorBr = OW * OH * srcFps * 0.2;
     const outBr = Math.round(Math.min(40e6, Math.max(6e6, srcBr * 1.15, floorBr)));
 
+    const srcInfo = `Sumber: ${srcW}x${srcH}, ${srcFps.toFixed(1)} fps, ${(srcBr / 1e6).toFixed(1)} Mbps → hasil ${OW}x${OH}`;
+    say(srcInfo + `\nMemulai… (${estFrames} frame)`);
+
     const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "in-memory" }), target: new mb.BufferTarget() });
 
     let tracker = null, srcCtx, outCanvas, outCtx, W = 0, H = 0, done = 0, trackMs = 0, lastTs = -Infinity;
     const tStart = performance.now();
+    let recent = 0, lastMark = tStart;
 
     const process = sample => {
       if (!tracker) {
@@ -134,7 +138,8 @@ async function run() {
       done++;
       const el = (performance.now() - tStart) / 1000;
       ui.bar.value = Math.min(1, done / estFrames);
-      if (done % 5 === 0) say(`${done} / ~${estFrames} frame\n${fmt(el)} berjalan, sisa ± ${fmt(el / done * (estFrames - done))}`);
+      if (done % 30 === 0) { const now = performance.now(); recent = (now - lastMark) / 30; lastMark = now; }
+      if (done % 5 === 0) say(`${srcInfo}\n${done} / ~${estFrames} frame\n${fmt(el)} berjalan, sisa ± ${fmt(el / done * (estFrames - done))}\nKecepatan terkini: ${recent ? recent.toFixed(0) + " ms/frame" : "…"}`);
       return out;
     };
 
