@@ -10,6 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const video = path.resolve(process.argv[2] || path.join(root, "tests", "sample-720p.mp4"));
 const limit = process.argv[3] || "10";
 const outDir = process.argv[4] || path.join(root, "tests", "out");
+const resOpt = process.argv[5] || "asli";
 fs.mkdirSync(outDir, { recursive: true });
 
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".ttf": "font/ttf", ".css": "text/css", ".json": "application/json" };
@@ -31,6 +32,7 @@ page.on("pageerror", e => console.log("[pageerror]", e.message));
 await page.goto(`http://localhost:${port}/index.html`);
 await page.setInputFiles("#file", video);
 await page.selectOption("#limit", limit);
+await page.selectOption("#res", resOpt);
 await page.click("#run");
 await page.waitForFunction(() => window.__bench?.done === true, null, { timeout: 600000 });
 const { result, error } = await page.evaluate(() => window.__bench);
