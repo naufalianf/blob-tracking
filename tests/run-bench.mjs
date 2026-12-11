@@ -11,6 +11,7 @@ const video = path.resolve(process.argv[2] || path.join(root, "tests", "sample-7
 const limit = process.argv[3] || "10";
 const outDir = process.argv[4] || path.join(root, "tests", "out");
 const resOpt = process.argv[5] || "asli";
+const fpsOpt = process.argv[6] || "30";
 fs.mkdirSync(outDir, { recursive: true });
 
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".ttf": "font/ttf", ".css": "text/css", ".json": "application/json" };
@@ -33,6 +34,7 @@ await page.goto(`http://localhost:${port}/index.html`);
 await page.setInputFiles("#file", video);
 await page.selectOption("#limit", limit);
 await page.selectOption("#res", resOpt);
+await page.selectOption("#fps", fpsOpt);
 await page.click("#run");
 const prog = setInterval(async () => {
   try { const t = await page.evaluate(() => document.getElementById("log").textContent.split("\n")[0]); console.log(new Date().toLocaleTimeString(), t); } catch {}

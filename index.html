@@ -37,9 +37,14 @@
 
 <label for="res">Resolusi hasil</label>
 <select id="res">
-  <option value="asli" selected>Sama dengan video asli (maks Full HD)</option>
-  <option value="1080">Full HD (sisi pendek 1080) — garis efek lebih tajam</option>
-  <option value="1440">2K (sisi pendek 1440) — paling tajam, paling lambat</option>
+  <option value="asli" selected>Sesuai video asli (720p / 1080p / 2K / 4K, tidak pernah diperbesar)</option>
+  <option value="1080">Hemat: turunkan ke maks Full HD (lebih cepat untuk video 2K/4K)</option>
+</select>
+
+<label for="fps">Frame rate hasil</label>
+<select id="fps">
+  <option value="30" selected>Maks 30 fps (cepat, disarankan)</option>
+  <option value="asli">Sama dengan video asli (video 60 fps = 2x lebih lama)</option>
 </select>
 
 <button id="run" disabled>Mulai uji</button>
@@ -56,7 +61,7 @@ import { loadOpenCV, BlobTracker } from "./js/vendor/blobtrack.js";
 import * as mb from "./js/vendor/mediabunny.min.mjs";
 
 const $ = id => document.getElementById(id);
-const ui = { file: $("file"), limit: $("limit"), res: $("res"), run: $("run"), bar: $("bar"), log: $("log"), result: $("result"), out: $("out"), dl: $("dl") };
+const ui = { file: $("file"), limit: $("limit"), res: $("res"), fps: $("fps"), run: $("run"), bar: $("bar"), log: $("log"), result: $("result"), out: $("out"), dl: $("dl") };
 let busy = false, resultUrl = null;
 const say = (t, err) => { ui.log.textContent = t; ui.log.classList.toggle("err", !!err); };
 const fmt = s => s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${s.toFixed(1)}s`;
@@ -96,27 +101,30 @@ async function run() {
     const limit = Math.min(Number(ui.limit.value), fullDur);
     const stats = await vTrack.computePacketStats(Math.ceil(limit * 120));
     const srcFps = stats.averagePacketRate;
-    const estFrames = Math.round(limit * srcFps);
+    const outFps = ui.fps.value === "30" && srcFps > 31 ? 30 : null;   // null = ikut sumber
+    const estFrames = Math.round(limit * (outFps || srcFps));
 
     // Ukuran sumber (tegak) dan ukuran hasil. Hasil selalu genap (syarat H.264).
     const srcW = await vTrack.getDisplayWidth(), srcH = await vTrack.getDisplayHeight();
     const shortSide = Math.min(srcW, srcH);
-    const wantShort = ui.res.value === "asli" ? Math.min(shortSide, 1080) : Number(ui.res.value);
+    // Tidak pernah diperbesar: hasil paling besar = ukuran sumber.
+    const wantShort = ui.res.value === "asli" ? shortSide : Math.min(shortSide, Number(ui.res.value));
     const scale = wantShort / shortSide;
     const even = n => Math.max(2, Math.round(n / 2) * 2);
     const OW = even(srcW * scale), OH = even(srcH * scale);
 
     // Bitrate hasil: ikut bitrate video asli (+15%), dengan batas bawah menurut jumlah piksel.
-    const srcBr = stats.averageBitrate || 0;
+    // Kalau hasil lebih kecil dari sumber, bitrate ikut mengecil sesuai jumlah piksel.
+    const srcBr = (stats.averageBitrate || 0) * Math.min(1, (OW * OH) / (srcW * srcH));
     const floorBr = OW * OH * srcFps * 0.2;
-    const outBr = Math.round(Math.min(40e6, Math.max(6e6, srcBr * 1.15, floorBr)));
+    const outBr = Math.round(Math.min(60e6, Math.max(6e6, srcBr * 1.15, floorBr)));
 
-    const srcInfo = `Sumber: ${srcW}x${srcH}, ${srcFps.toFixed(1)} fps, ${(srcBr / 1e6).toFixed(1)} Mbps → hasil ${OW}x${OH}`;
+    const srcInfo = `Sumber: ${srcW}x${srcH}, ${srcFps.toFixed(1)} fps, ${(srcBr / 1e6).toFixed(1)} Mbps → hasil ${OW}x${OH}, ${(outFps || srcFps).toFixed(0)} fps`;
     say(srcInfo + `\nMemulai… (${estFrames} frame)`);
 
     const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "in-memory" }), target: new mb.BufferTarget() });
 
-    let tracker = null, srcCtx, outCanvas, outCtx, W = 0, H = 0, done = 0, trackMs = 0, lastTs = -Infinity;
+    let blobSum = 0, tracker = null, srcCtx, outCanvas, outCtx, W = 0, H = 0, done = 0, trackMs = 0, lastTs = -Infinity;
     const tStart = performance.now();
     let recent = 0, lastMark = tStart;
 
@@ -134,6 +142,7 @@ async function run() {
       sample.draw(srcCtx, 0, 0, W, H);
       tracker.process(srcCtx.getImageData(0, 0, W, H), outCtx);
       trackMs += performance.now() - a;
+      blobSum += tracker.lastTracks.length;
       const out = new mb.VideoSample(outCanvas, { timestamp: sample.timestamp, duration: sample.duration });
       done++;
       const el = (performance.now() - tStart) / 1000;
@@ -146,7 +155,7 @@ async function run() {
     const conversion = await mb.Conversion.init({
       input, output, tracks: "primary",
       trim: { start: 0, end: limit },
-      video: { codec: "avc", bitrate: outBr, forceTranscode: true, process, processedWidth: OW, processedHeight: OH },
+      video: { codec: "avc", bitrate: outBr, frameRate: outFps ?? undefined, forceTranscode: true, process, processedWidth: OW, processedHeight: OH },
       showWarnings: false,
     });
     if (!conversion.isValid) {
@@ -171,7 +180,7 @@ async function run() {
     const res = {
       resolusi: `${W}x${H}`, resolusiSumber: `${srcW}x${srcH}`, bitrateSumberMbps: +(srcBr / 1e6).toFixed(1), bitrateHasilMbps: +(outBr / 1e6).toFixed(1), frame: done, fpsSumber: +srcFps.toFixed(2),
       detikVideo: +limit.toFixed(1), totalDetik: +total.toFixed(1),
-      msPerFrame: +(total * 1000 / done).toFixed(1), msMesinEfek: +(trackMs / done).toFixed(1),
+      kotakRata2: +(blobSum / done).toFixed(1), msPerFrame: +(total * 1000 / done).toFixed(1), msMesinEfek: +(trackMs / done).toFixed(1),
       kecepatanX: +(limit / total).toFixed(2), muatOpenCVDetik: +tLoad.toFixed(1),
       ukuranMB: +(blob.size / 1e6).toFixed(1), audio: audioInfo,
       perangkat: navigator.userAgent, cpuCores: navigator.hardwareConcurrency, ramGB: navigator.deviceMemory ?? "?",
