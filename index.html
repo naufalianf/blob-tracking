@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blob Tracking — Uji Kecepatan (Fase 0)</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; background: #0b0c10; color: #eee; margin: 0; padding: 16px; max-width: 560px; margin-inline: auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.sub { margin: 0 0 16px; color: #9aa; font-size: 14px; }
+  label { display: block; margin: 12px 0 4px; font-size: 14px; color: #bcc; }
+  input[type=file], select { width: 100%; padding: 12px; background: #161922; color: #eee; border: 1px solid #2a2f3d; border-radius: 10px; font-size: 16px; box-sizing: border-box; }
+  button { width: 100%; margin-top: 16px; padding: 16px; font-size: 17px; font-weight: 600; border: 0; border-radius: 12px; background: #3dff8f; color: #04110a; }
+  button:disabled { background: #2a2f3d; color: #778; }
+  progress { width: 100%; height: 14px; margin-top: 16px; }
+  pre { background: #11141b; padding: 12px; border-radius: 10px; font-size: 13px; white-space: pre-wrap; word-break: break-word; border: 1px solid #222736; }
+  video { width: 100%; margin-top: 12px; border-radius: 10px; background: #000; }
+  a.dl { display: block; text-align: center; margin-top: 12px; padding: 14px; border-radius: 12px; background: #1c2130; color: #3dff8f; text-decoration: none; font-weight: 600; }
+  .err { color: #ff7b7b; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Blob Tracking — Uji Kecepatan</h1>
+<p class="sub">Fase 0: ukur seberapa cepat HP memproses video. Video diproses di perangkat ini, tidak di-upload.</p>
+
+<label for="file">Pilih video</label>
+<input id="file" type="file" accept="video/*">
+
+<label for="limit">Proses berapa detik pertama?</label>
+<select id="limit">
+  <option value="10">10 detik (tes cepat)</option>
+  <option value="30">30 detik</option>
+  <option value="60" selected>60 detik</option>
+</select>
+
+<button id="run" disabled>Mulai uji</button>
+<progress id="bar" value="0" max="1" hidden></progress>
+<pre id="log">Pilih video dulu.</pre>
+
+<div id="result" hidden>
+  <video id="out" controls playsinline></video>
+  <a id="dl" class="dl">Download hasil (MP4)</a>
+</div>
+
+<script type="module">
+import { loadOpenCV, BlobTracker } from "./js/vendor/blobtrack.js";
+import * as mb from "./js/vendor/mediabunny.min.mjs";
+
+const $ = id => document.getElementById(id);
+const ui = { file: $("file"), limit: $("limit"), run: $("run"), bar: $("bar"), log: $("log"), result: $("result"), out: $("out"), dl: $("dl") };
+let busy = false, resultUrl = null;
+const say = (t, err) => { ui.log.textContent = t; ui.log.classList.toggle("err", !!err); };
+const fmt = s => s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${s.toFixed(1)}s`;
+
+window.__bench = { done: false, error: null, result: null };
+
+ui.file.addEventListener("change", () => {
+  ui.run.disabled = !ui.file.files[0] || busy;
+  say(ui.file.files[0] ? `Dipilih: ${ui.file.files[0].name} (${(ui.file.files[0].size / 1e6).toFixed(1)} MB)` : "Pilih video dulu.");
+});
+
+async function run() {
+  const file = ui.file.files[0];
+  if (!file || busy) return;
+  busy = true; ui.run.disabled = true; ui.file.disabled = true; ui.result.hidden = true;
+  if (resultUrl) { URL.revokeObjectURL(resultUrl); resultUrl = null; }
+  ui.bar.hidden = false; ui.bar.value = 0;
+  window.__bench = { done: false, error: null, result: null };
+  let wake = null;
+  try { wake = await navigator.wakeLock?.request("screen"); } catch {}
+
+  try {
+    if (typeof VideoEncoder === "undefined" || typeof VideoDecoder === "undefined")
+      throw new Error("Browser ini belum mendukung WebCodecs. Pakai Chrome versi terbaru (HTTPS atau localhost).");
+
+    say("Memuat OpenCV… (pertama kali agak lama)");
+    const t0 = performance.now();
+    await loadOpenCV({ url: new URL("./js/vendor/opencv.js", location.href).href });
+    const tLoad = (performance.now() - t0) / 1000;
+
+    const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
+    const vTrack = await input.getPrimaryVideoTrack();
+    if (!vTrack) throw new Error("Tidak ada track video di file ini.");
+    if (!(await vTrack.canDecode())) throw new Error("Codec video ini tidak bisa di-decode di browser ini.");
+    const aTrack = await input.getPrimaryAudioTrack();
+    const fullDur = await input.computeDuration();
+    const limit = Math.min(Number(ui.limit.value), fullDur);
+    const stats = await vTrack.computePacketStats(Math.ceil(limit * 120));
+    const srcFps = stats.averagePacketRate;
+    const estFrames = Math.round(limit * srcFps);
+
+    const output = new mb.Output({ format: new mb.Mp4OutputFormat({ fastStart: "in-memory" }), target: new mb.BufferTarget() });
+
+    let tracker = null, srcCtx, outCanvas, outCtx, W = 0, H = 0, done = 0, trackMs = 0, lastTs = -Infinity;
+    const tStart = performance.now();
+
+    const process = sample => {
+      if (!tracker) {
+        W = sample.displayWidth; H = sample.displayHeight;
+        tracker = new BlobTracker(W, H);
+        srcCtx = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true });
+        outCanvas = new OffscreenCanvas(W, H);
+        outCtx = outCanvas.getContext("2d");
+      }
+      if (!(sample.timestamp > lastTs)) throw new Error(`Timestamp frame berulang/tidak urut (${sample.timestamp}). Coba video lain.`);
+      lastTs = sample.timestamp;
+      const a = performance.now();
+      sample.draw(srcCtx, 0, 0, W, H);
+      tracker.process(srcCtx.getImageData(0, 0, W, H), outCtx);
+      trackMs += performance.now() - a;
+      const out = new mb.VideoSample(outCanvas, { timestamp: sample.timestamp, duration: sample.duration });
+      done++;
+      const el = (performance.now() - tStart) / 1000;
+      ui.bar.value = Math.min(1, done / estFrames);
+      if (done % 5 === 0) say(`${done} / ~${estFrames} frame\n${fmt(el)} berjalan, sisa ± ${fmt(el / done * (estFrames - done))}`);
+      return out;
+    };
+
+    const conversion = await mb.Conversion.init({
+      input, output, tracks: "primary",
+      trim: { start: 0, end: limit },
+      video: { codec: "avc", forceTranscode: true, process },
+      showWarnings: false,
+    });
+    if (!conversion.isValid) {
+      const why = conversion.discardedTracks.map(d => `${d.track.type}: ${d.reason}`).join("; ");
+      throw new Error(`Video tidak bisa diproses (${why}).`);
+    }
+    const lostAudio = conversion.discardedTracks.filter(d => d.track.type === "audio");
+    await conversion.execute();
+    if (done === 0) throw new Error("Tidak ada frame yang berhasil di-decode.");
+
+    const total = (performance.now() - tStart) / 1000;
+    const blob = new Blob([output.target.buffer], { type: "video/mp4" });
+    resultUrl = URL.createObjectURL(blob);
+    ui.out.src = resultUrl;
+    ui.dl.href = resultUrl;
+    ui.dl.download = (file.name.replace(/\.[^.]+$/, "") || "video") + "-blobtrack.mp4";
+    ui.result.hidden = false;
+
+    const audioInfo = !aTrack ? "tidak ada audio di sumber"
+      : lostAudio.length ? `GAGAL dipertahankan (${lostAudio.map(d => d.reason).join(", ")})`
+      : `ikut (${await aTrack.getCodec()})`;
+    const res = {
+      resolusi: `${W}x${H}`, frame: done, fpsSumber: +srcFps.toFixed(2),
+      detikVideo: +limit.toFixed(1), totalDetik: +total.toFixed(1),
+      msPerFrame: +(total * 1000 / done).toFixed(1), msMesinEfek: +(trackMs / done).toFixed(1),
+      kecepatanX: +(limit / total).toFixed(2), muatOpenCVDetik: +tLoad.toFixed(1),
+      ukuranMB: +(blob.size / 1e6).toFixed(1), audio: audioInfo,
+      perangkat: navigator.userAgent, cpuCores: navigator.hardwareConcurrency, ramGB: navigator.deviceMemory ?? "?",
+    };
+    window.__bench.result = res;
+    say(
+`SELESAI
+Video     : ${res.resolusi}, ${res.fpsSumber} fps, ${res.detikVideo} dtk (${res.frame} frame)
+Waktu     : ${fmt(res.totalDetik)}  → ${res.kecepatanX}x durasi video
+Per frame : ${res.msPerFrame} ms (mesin efek ${res.msMesinEfek} ms)
+Audio     : ${res.audio}
+Hasil     : ${res.ukuranMB} MB
+OpenCV    : dimuat ${res.muatOpenCVDetik} dtk
+HP        : ${res.cpuCores} core, RAM ${res.ramGB} GB`);
+  } catch (e) {
+    console.error(e);
+    window.__bench.error = String(e.message || e);
+    say("GAGAL: " + (e.message || e), true);
+  } finally {
+    window.__bench.done = true;
+    try { await wake?.release(); } catch {}
+    busy = false; ui.file.disabled = false; ui.run.disabled = !ui.file.files[0];
+    ui.bar.hidden = true;
+  }
+}
+ui.run.addEventListener("click", run);
+</script>
+</body>
+</html>
