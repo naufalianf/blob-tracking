@@ -47,6 +47,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .nav a:hover { color: var(--paper); }
 .nav .nav-cta { color: var(--ink); background: var(--paper); padding: 8px 14px; border-radius: 999px; font-weight: 600; }
 .nav .nav-cta:hover { background: #fff; color: var(--ink); }
+.nav-install { font: inherit; font-size: 13px; color: var(--paper); background: transparent; border: 1px solid var(--accent); padding: 7px 12px; border-radius: 999px; cursor: pointer; }
+.nav-install:hover { background: var(--accent); color: var(--ink); }
+.nav-install[hidden] { display: none; }
 @media (max-width: 420px) { .nav a:not(.nav-cta) { display: none; } }
 
 /* ---------- Hero ---------- */

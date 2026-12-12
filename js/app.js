@@ -288,3 +288,23 @@ el.btnTweak.addEventListener("click", () => {
 /* ---------- mulai ---------- */
 setView("pick", { scroll: false });
 startHero($("#hero-canvas"));
+
+// ---- PWA: offline + tombol "Pasang aplikasi" ----
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+let installEvt = null;
+const installBtn = $("#btn-install");
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault();
+  installEvt = e;
+  installBtn.hidden = false;
+});
+installBtn.addEventListener("click", async () => {
+  if (!installEvt) return;
+  installEvt.prompt();
+  await installEvt.userChoice.catch(() => {});
+  installEvt = null;
+  installBtn.hidden = true;
+});
+window.addEventListener("appinstalled", () => { installBtn.hidden = true; });
